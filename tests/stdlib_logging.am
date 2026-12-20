@@ -119,5 +119,64 @@ public class Program {
         }
 
         File_Delete(logPath)
+
+        // ── JSON format (v0.3.0) ──
+
+        Log.SetFormat("json")
+        if (Log.GetFormat() == "json") {
+            Console.WriteLine("[PASS] format json")
+        } else {
+            Console.WriteLine("[FAIL] format json got " + Log.GetFormat())
+        }
+
+        let jsonPath: string = "/tmp/amalgame_log_json_test.log"
+        File_Delete(jsonPath)
+        Log.SetFile(jsonPath)
+        Log.SetField("service", "api")
+        Log.Warn("disk \"almost\" full\nsecond line")
+        let f = new Map<string, string>()
+        f.Set("user", "u42")
+        Log.Event("error", "login refused", f)
+        Log.Event("debug", "below threshold", f)
+        Log.ClearFields()
+        Log.Info("no fields")
+        Log.SetFile("")
+        let jbody: string = File_ReadAll(jsonPath)
+
+        if (String_Contains(jbody, "\"level\":\"warn\"") && String_Contains(jbody, "\"ts\":\"")) {
+            Console.WriteLine("[PASS] json level and ts")
+        } else {
+            Console.WriteLine("[FAIL] json level and ts: " + jbody)
+        }
+        if (String_Contains(jbody, "\"msg\":\"disk \\\"almost\\\" full\\nsecond line\"")) {
+            Console.WriteLine("[PASS] json escaping")
+        } else {
+            Console.WriteLine("[FAIL] json escaping: " + jbody)
+        }
+        if (String_Contains(jbody, "\"service\":\"api\"") && String_Contains(jbody, "\"user\":\"u42\"")
+                && String_Contains(jbody, "\"level\":\"error\"")) {
+            Console.WriteLine("[PASS] json fields")
+        } else {
+            Console.WriteLine("[FAIL] json fields: " + jbody)
+        }
+        if (!String_Contains(jbody, "below threshold") && String_Contains(jbody, "\"msg\":\"no fields\"}")) {
+            Console.WriteLine("[PASS] json event filter and clear")
+        } else {
+            Console.WriteLine("[FAIL] json event filter and clear: " + jbody)
+        }
+        File_Delete(jsonPath)
+
+        // Event in text format: fields as key=value
+        Log.SetFormat("text")
+        Log.SetFile(jsonPath)
+        Log.Event("warn", "slow query", f)
+        Log.SetFile("")
+        let tbody: string = File_ReadAll(jsonPath)
+        if (Log.GetFormat() == "text" && String_Contains(tbody, "WARN  slow query user=u42")) {
+            Console.WriteLine("[PASS] text event fields")
+        } else {
+            Console.WriteLine("[FAIL] text event fields: " + tbody)
+        }
+        File_Delete(jsonPath)
     }
 }

@@ -28,6 +28,112 @@ namespace Amalgame.Logging
     #include <time.h>
     static int   Amalgame_Logging_MinLevel = 1;     /* default Info */
     static char* Amalgame_Logging_FilePath = NULL;  /* NULL = disabled */
+    static int   Amalgame_Logging_Json = 0;         /* 0 = text, 1 = JSON lines (v0.3.0) */
+    static char* Amalgame_Logging_Fields = NULL;    /* pre-rendered `,"k":"v"` pairs added to every JSON line */
+
+    /* Append `s` to the GC-free buffer *buf (malloc'd), JSON-escaped. */
+    static void amalgame_log_json_str(char** buf, size_t* len, size_t* cap, const char* s) {
+        if (!s) s = "";
+        for (const unsigned char* p = (const unsigned char*) s; ; p++) {
+            char tmp[8];
+            const char* piece = tmp;
+            size_t pl = 0;
+            unsigned char c = *p;
+            if (c == 0) break;
+            if (c == '"')       { piece = "\\\""; pl = 2; }
+            else if (c == '\\') { piece = "\\\\"; pl = 2; }
+            else if (c == '\n') { piece = "\\n";  pl = 2; }
+            else if (c == '\r') { piece = "\\r";  pl = 2; }
+            else if (c == '\t') { piece = "\\t";  pl = 2; }
+            else if (c < 0x20)  { snprintf(tmp, sizeof(tmp), "\\u%04x", c); pl = 6; }
+            else                { tmp[0] = (char) c; pl = 1; }
+            if (*len + pl + 1 > *cap) {
+                size_t nc = (*cap ? *cap * 2 : 128);
+                while (nc < *len + pl + 1) nc *= 2;
+                char* nb = (char*) realloc(*buf, nc);
+                if (!nb) return;
+                *buf = nb; *cap = nc;
+            }
+            memcpy(*buf + *len, piece, pl);
+            *len += pl;
+            (*buf)[*len] = 0;
+        }
+    }
+
+    static void amalgame_log_raw_append(char** buf, size_t* len, size_t* cap, const char* s) {
+        size_t sl = strlen(s);
+        if (*len + sl + 1 > *cap) {
+            size_t nc = (*cap ? *cap * 2 : 128);
+            while (nc < *len + sl + 1) nc *= 2;
+            char* nb = (char*) realloc(*buf, nc);
+            if (!nb) return;
+            *buf = nb; *cap = nc;
+        }
+        memcpy(*buf + *len, s, sl + 1);
+        *len += sl;
+    }
+
+    /* Write one finished line to stderr and to the file sink. */
+    static void amalgame_log_write(const char* line) {
+        fprintf(stderr, "%s\n", line);
+        if (Amalgame_Logging_FilePath) {
+            FILE* f = fopen(Amalgame_Logging_FilePath, "a");
+            if (f) {
+                fprintf(f, "%s\n", line);
+                fclose(f);
+            }
+        }
+    }
+
+    /* Emit one event. level 0..3; extra = pre-rendered `,"k":"v"` pairs or NULL. */
+    static void amalgame_log_emit(int level, const char* msg, const char* extra) {
+        static const char* text_labels[4] = { "DEBUG", "INFO ", "WARN ", "ERROR" };
+        static const char* json_labels[4] = { "debug", "info", "warn", "error" };
+        if (level < 0) level = 0;
+        if (level > 3) level = 3;
+        if (Amalgame_Logging_MinLevel > level) return;
+        time_t t = time(NULL);
+        struct tm tm;
+    #ifdef _WIN32
+        gmtime_s(&tm, &t);
+    #else
+        gmtime_r(&t, &tm);
+    #endif
+        char ts[32];
+        strftime(ts, sizeof(ts), "%Y-%m-%dT%H:%M:%SZ", &tm);
+        if (!Amalgame_Logging_Json) {
+            size_t n = strlen(ts) + strlen(msg ? msg : "") + 16;
+            char* line = (char*) malloc(n);
+            if (!line) return;
+            snprintf(line, n, "%s %s %s", ts, text_labels[level], msg ? msg : "");
+            amalgame_log_write(line);
+            free(line);
+            return;
+        }
+        char* buf = NULL; size_t len = 0, cap = 0;
+        amalgame_log_raw_append(&buf, &len, &cap, "{\"ts\":\"");
+        amalgame_log_raw_append(&buf, &len, &cap, ts);
+        amalgame_log_raw_append(&buf, &len, &cap, "\",\"level\":\"");
+        amalgame_log_raw_append(&buf, &len, &cap, json_labels[level]);
+        amalgame_log_raw_append(&buf, &len, &cap, "\",\"msg\":\"");
+        amalgame_log_json_str(&buf, &len, &cap, msg);
+        amalgame_log_raw_append(&buf, &len, &cap, "\"");
+        if (Amalgame_Logging_Fields) amalgame_log_raw_append(&buf, &len, &cap, Amalgame_Logging_Fields);
+        if (extra) amalgame_log_raw_append(&buf, &len, &cap, extra);
+        amalgame_log_raw_append(&buf, &len, &cap, "}");
+        if (buf) { amalgame_log_write(buf); free(buf); }
+    }
+
+    /* Render one `,"key":"value"` pair, JSON-escaped (malloc'd). */
+    static char* amalgame_log_pair(const char* key, const char* value) {
+        char* buf = NULL; size_t len = 0, cap = 0;
+        amalgame_log_raw_append(&buf, &len, &cap, ",\"");
+        amalgame_log_json_str(&buf, &len, &cap, key);
+        amalgame_log_raw_append(&buf, &len, &cap, "\":\"");
+        amalgame_log_json_str(&buf, &len, &cap, value);
+        amalgame_log_raw_append(&buf, &len, &cap, "\"");
+        return buf;
+    }
 }
 
 public class Log {
@@ -112,103 +218,122 @@ public class Log {
         }
     }
 
-    // ── Emit ─────────────────────────────────────────────
-    //
-    // Each body is a standalone @c block so the level / label is
-    // wired straight into the fprintf without an intermediate
-    // helper. The UTC timestamp + optional file-sink append are
-    // the only state-mutating side effects. Logging is not a
-    // perf-critical path; second-resolution `time(NULL)` is fine.
+    // ── Format (v0.3.0) ──────────────────────────────────
 
-    public static void Debug(msg: string) {
+    // "text" (default): `<ISO8601-UTC> LEVEL message`.
+    // "json": one JSON object per line,
+    //   {"ts":"2026-12-21T10:00:00Z","level":"info","msg":"…", …fields}
+    // for log collectors (Loki, Elasticsearch, Cloud Logging, …).
+    // Anything else selects text.
+    public static void SetFormat(name: string) {
+        var json: int = 0
+        if (name == "json" || name == "JSON") { json = 1 }
+        @c { Amalgame_Logging_Json = (int) json; }
+    }
+
+    public static string GetFormat() {
+        var j: int = 0
+        @c { j = (i64) Amalgame_Logging_Json; }
+        if (j == 1) { return "json" }
+        return "text"
+    }
+
+    // Add a field to every JSON line (`service`, `env`, `version`, …).
+    // Setting a key twice appends it twice; call ClearFields() to reset.
+    // Ignored in text format.
+    public static void SetField(key: string, value: string) {
         @c {
-            if (Amalgame_Logging_MinLevel > 0) return;
-            time_t t = time(NULL);
-            struct tm tm;
-        #ifdef _WIN32
-            gmtime_s(&tm, &t);
-        #else
-            gmtime_r(&t, &tm);
-        #endif
-            char ts[32];
-            strftime(ts, sizeof(ts), "%Y-%m-%dT%H:%M:%SZ", &tm);
-            fprintf(stderr, "%s %s %s\n", ts, "DEBUG", msg ? msg : "");
-            if (Amalgame_Logging_FilePath) {
-                FILE* f = fopen(Amalgame_Logging_FilePath, "a");
-                if (f) {
-                    fprintf(f, "%s %s %s\n", ts, "DEBUG", msg ? msg : "");
-                    fclose(f);
+            char* pair = amalgame_log_pair(key, value);
+            if (pair) {
+                size_t ol = Amalgame_Logging_Fields ? strlen(Amalgame_Logging_Fields) : 0;
+                size_t pl = strlen(pair);
+                char* nb = (char*) realloc(Amalgame_Logging_Fields, ol + pl + 1);
+                if (nb) {
+                    memcpy(nb + ol, pair, pl + 1);
+                    Amalgame_Logging_Fields = nb;
                 }
+                free(pair);
             }
         }
+    }
+
+    public static void ClearFields() {
+        @c {
+            free(Amalgame_Logging_Fields);
+            Amalgame_Logging_Fields = NULL;
+        }
+    }
+
+    // One event with its own fields, at `level` ("debug", "info",
+    // "warn" or "error"; first letter, case-insensitive, like
+    // SetMinLevel). In text format the fields are appended as
+    // ` key=value`.
+    //
+    //   let f = new Map<string, string>()
+    //   f.Set("user", id)
+    //   f.Set("status", "401")
+    //   Log.Event("warn", "login refused", f)
+    public static void Event(level: string, msg: string, fields: Map<string, string>) {
+        var lv: int = 1
+        if (String_Length(level) > 0) {
+            let ch: string = String_CharAt1(level, 0)
+            if (ch == "d" || ch == "D") { lv = 0 }
+            else if (ch == "w" || ch == "W") { lv = 2 }
+            else if (ch == "e" || ch == "E") { lv = 3 }
+        }
+        var j: int = 0
+        @c { j = (i64) Amalgame_Logging_Json; }
+        let keys: List<string> = fields.Keys()
+        let n: int = keys.Count()
+        if (j == 0) {
+            var line: string = msg
+            for i in 0..n {
+                let k: string = keys.Get(i)
+                let v: string = fields.Get(k)
+                line = line + " " + k + "=" + v
+            }
+            @c { amalgame_log_emit((int) lv, line, NULL); }
+            return
+        }
+        var extra: string = ""
+        for i in 0..n {
+            let k: string = keys.Get(i)
+            let v: string = fields.Get(k)
+            var pairStr: string = ""
+            @c {
+                char* pr = amalgame_log_pair(k, v);
+                if (pr) {
+                    size_t pl = strlen(pr);
+                    char* gc = (char*) GC_MALLOC_ATOMIC(pl + 1);
+                    memcpy(gc, pr, pl + 1);
+                    pairStr = gc;
+                    free(pr);
+                }
+            }
+            extra = extra + pairStr
+        }
+        @c { amalgame_log_emit((int) lv, msg, extra); }
+    }
+
+    // ── Emit ─────────────────────────────────────────────
+    //
+    // Text: `<ISO8601-UTC> LEVEL message` (second resolution, UTC).
+    // JSON: see SetFormat. Both go to stderr and to the optional file
+    // sink, through amalgame_log_emit in the @c block above.
+
+    public static void Debug(msg: string) {
+        @c { amalgame_log_emit(0, msg, NULL); }
     }
 
     public static void Info(msg: string) {
-        @c {
-            if (Amalgame_Logging_MinLevel > 1) return;
-            time_t t = time(NULL);
-            struct tm tm;
-        #ifdef _WIN32
-            gmtime_s(&tm, &t);
-        #else
-            gmtime_r(&t, &tm);
-        #endif
-            char ts[32];
-            strftime(ts, sizeof(ts), "%Y-%m-%dT%H:%M:%SZ", &tm);
-            fprintf(stderr, "%s %s %s\n", ts, "INFO ", msg ? msg : "");
-            if (Amalgame_Logging_FilePath) {
-                FILE* f = fopen(Amalgame_Logging_FilePath, "a");
-                if (f) {
-                    fprintf(f, "%s %s %s\n", ts, "INFO ", msg ? msg : "");
-                    fclose(f);
-                }
-            }
-        }
+        @c { amalgame_log_emit(1, msg, NULL); }
     }
 
     public static void Warn(msg: string) {
-        @c {
-            if (Amalgame_Logging_MinLevel > 2) return;
-            time_t t = time(NULL);
-            struct tm tm;
-        #ifdef _WIN32
-            gmtime_s(&tm, &t);
-        #else
-            gmtime_r(&t, &tm);
-        #endif
-            char ts[32];
-            strftime(ts, sizeof(ts), "%Y-%m-%dT%H:%M:%SZ", &tm);
-            fprintf(stderr, "%s %s %s\n", ts, "WARN ", msg ? msg : "");
-            if (Amalgame_Logging_FilePath) {
-                FILE* f = fopen(Amalgame_Logging_FilePath, "a");
-                if (f) {
-                    fprintf(f, "%s %s %s\n", ts, "WARN ", msg ? msg : "");
-                    fclose(f);
-                }
-            }
-        }
+        @c { amalgame_log_emit(2, msg, NULL); }
     }
 
     public static void Error(msg: string) {
-        @c {
-            if (Amalgame_Logging_MinLevel > 3) return;
-            time_t t = time(NULL);
-            struct tm tm;
-        #ifdef _WIN32
-            gmtime_s(&tm, &t);
-        #else
-            gmtime_r(&t, &tm);
-        #endif
-            char ts[32];
-            strftime(ts, sizeof(ts), "%Y-%m-%dT%H:%M:%SZ", &tm);
-            fprintf(stderr, "%s %s %s\n", ts, "ERROR", msg ? msg : "");
-            if (Amalgame_Logging_FilePath) {
-                FILE* f = fopen(Amalgame_Logging_FilePath, "a");
-                if (f) {
-                    fprintf(f, "%s %s %s\n", ts, "ERROR", msg ? msg : "");
-                    fclose(f);
-                }
-            }
-        }
+        @c { amalgame_log_emit(3, msg, NULL); }
     }
 }

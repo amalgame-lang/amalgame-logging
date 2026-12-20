@@ -144,7 +144,7 @@ run_test() {
     fi
     local gcc_log
     gcc_log=$(gcc -O2 -I"$AMC_RUNTIME" "$out_base.c" "$ARCHIVE" \
-        -lgc -lm -lcurl -lz -ldl -lpthread -o "$out_base" 2>&1)
+        -lgc -lm -lz -ldl -lpthread -o "$out_base" 2>&1)
     if [ ! -x "$out_base" ]; then
         echo -e "${RED}FAIL${NC} (gcc link failed)"
         echo "$gcc_log" | head -5 | sed 's/^/    /'
@@ -174,6 +174,12 @@ run_test "file set"                     "[PASS] file set"
 run_test "file unset"                   "[PASS] file unset"
 run_test "level filter via file"        "[PASS] level filter via file"
 run_test "file labels"                  "[PASS] file labels"
+run_test "format json"                  "[PASS] format json"
+run_test "json level and ts"            "[PASS] json level and ts"
+run_test "json escaping"                "[PASS] json escaping"
+run_test "json fields"                  "[PASS] json fields"
+run_test "json event filter and clear"  "[PASS] json event filter and clear"
+run_test "text event fields"            "[PASS] text event fields"
 
 rm -f "$WORK_BUILD_DIR"
 
