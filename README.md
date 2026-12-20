@@ -15,8 +15,7 @@ amc package add logging                  # via the curated index
 amc package add github.com/amalgame-lang/amalgame-logging@v0.3.0
 ```
 
-Requires **amc 0.7.7+** for the facade pre-compile + cross-class
-forward decl fix.
+Requires **amc 0.8.98+** (v0.3.0). v0.2.0 still works with amc 0.7.7+.
 
 ## Surface
 

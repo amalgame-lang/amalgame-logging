@@ -15,11 +15,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Requires amc 0.7.7+ for the cross-class external forward
-        # decl fix (RegisterExternalProg 2-pass split). Earlier amc
-        # versions mis-resolve the return type of a method that
-        # returns another class from the same facade.
-        amc-tag: [v0.7.7, v0.8.98]
+        # v0.3.0 (Map.Keys, multi-line conditions in the tests) is
+        # tested against amc v0.8.98; older amc releases are not.
+        amc-tag: [v0.8.98]
     steps:
       - name: Checkout package
         uses: actions/checkout@v4
@@ -38,8 +36,16 @@ jobs:
             "https://github.com/amalgame-lang/Amalgame/releases/download/${TAG}/amc-${VERSION}-linux-x86_64.tar.gz"
           mkdir -p $RUNNER_TEMP/amc-install
           tar -xzf amc.tar.gz -C $RUNNER_TEMP/amc-install --strip-components=1
-          echo "AMC=$RUNNER_TEMP/amc-install/amc" >> $GITHUB_ENV
-          echo "AMC_RUNTIME=$RUNNER_TEMP/amc-install/runtime" >> $GITHUB_ENV
+          I=$RUNNER_TEMP/amc-install
+          # Release layout: bin/amc + share/amalgame/runtime since the
+          # FHS archives; amc + runtime/ at the top level before that.
+          if [ -x "$I/bin/amc" ]; then
+            echo "AMC=$I/bin/amc" >> $GITHUB_ENV
+            echo "AMC_RUNTIME=$I/share/amalgame/runtime" >> $GITHUB_ENV
+          else
+            echo "AMC=$I/amc" >> $GITHUB_ENV
+            echo "AMC_RUNTIME=$I/runtime" >> $GITHUB_ENV
+          fi
 
       - name: Verify amc
         run: $AMC --version

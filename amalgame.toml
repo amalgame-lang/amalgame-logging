@@ -18,7 +18,7 @@ version           = "0.3.0"
 license           = "Apache-2.0"
 description       = "Pure-Amalgame logging facade: 4 levels + ISO timestamps + file sink. v0.3.0 adds structured JSON lines (Log.SetFormat(\"json\")), fields on every line (Log.SetField) and per-event fields (Log.Event). Log.Raw(line) emits a verbatim line."
 authors           = ["Bastien Mouget"]
-required-amalgame = ">=0.7.7"
+required-amalgame = ">=0.8.98"
 schema-version    = 1
 
 [stdlib]
